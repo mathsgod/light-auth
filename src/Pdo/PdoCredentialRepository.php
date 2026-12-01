@@ -62,6 +62,8 @@ final class PdoCredentialRepository implements CredentialInventory
             if (($record['publicKeyCredentialId'] ?? null) !== Base64UrlSafe::encodeUnpadded($previous->id)) continue;
             if (json_encode($record, JSON_THROW_ON_ERROR) !== $previous->record) return false;
             $updated = json_decode($updatedRecord, true, 512, JSON_THROW_ON_ERROR);
+            // MySQL can report zero changed rows when only JSON formatting or key order differs.
+            if (self::sameJsonValue($record, $updated)) return true;
             if ($this->wrapperKey === null) $item = $updated;
             else $item[$this->wrapperKey] = $updated;
             $found = true;
@@ -75,9 +77,17 @@ final class PdoCredentialRepository implements CredentialInventory
         $predicate = $mysql ? "BINARY CAST($column AS CHAR) = BINARY ?" : "$column = ? COLLATE BINARY";
         $q = $this->pdo->prepare("UPDATE $table SET $column = ? WHERE $id = ? AND $predicate");
         $q->execute([$payload, $previous->userId, $original]);
-        // A counter-less authenticator may produce an unchanged record. The compare-and-swap still matched.
-        if ($q->rowCount() === 1) return true;
-        return $payload === $original && $this->find($previous->id)?->record === $previous->record;
+        return $q->rowCount() === 1;
+    }
+
+    private static function sameJsonValue(mixed $original, mixed $updated): bool
+    {
+        if (!is_array($original) || !is_array($updated)) return $original === $updated;
+        if (count($original) !== count($updated)) return false;
+        foreach ($original as $key => $value) {
+            if (!array_key_exists($key, $updated) || !self::sameJsonValue($value, $updated[$key])) return false;
+        }
+        return true;
     }
     /** @return list<array<string, mixed>> */
     private function decode(string $payload): array

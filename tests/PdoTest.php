@@ -71,6 +71,22 @@ final class PdoTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         new UserMapping(table: 'User; DROP TABLE User');
     }
+
+    public function testUnchangedCredentialSucceedsWithoutRewritingStoredJson(): void
+    {
+        $payload = '[{"uuid": "keep", "credential": {"counter": 0, "publicKeyCredentialId": "aWQ"}}]';
+        $this->pdo->prepare('UPDATE User SET credential = ? WHERE user_id = 42')->execute([$payload]);
+        $repo = new PdoCredentialRepository($this->pdo, 'User', 'user_id', 'credential', wrapperKey: 'credential');
+        $before = $repo->find('id');
+        self::assertNotNull($before);
+
+        $unchanged = '{"publicKeyCredentialId":"aWQ","counter":0}';
+        self::assertTrue($repo->replace($before, $unchanged));
+        self::assertSame($payload, $this->pdo->query('SELECT credential FROM User')->fetchColumn());
+        self::assertTrue($repo->replace($before, '{"publicKeyCredentialId":"aWQ","counter":1}'));
+        self::assertFalse($repo->replace($before, $unchanged));
+    }
+
     public function testCredentialsReuseUserJsonPreserveMetadataAndRejectStaleUpdate(): void
     {
         $payload = [['uuid' => 'keep-me', 'name' => 'My passkey', 'credential' => ['publicKeyCredentialId' => 'aWQ', 'counter' => 1]], ['uuid' => 'other', 'credential' => ['publicKeyCredentialId' => 'b3RoZXI', 'counter' => 9]]];
