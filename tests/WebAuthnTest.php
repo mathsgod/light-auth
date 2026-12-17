@@ -4,6 +4,7 @@ namespace Light\Auth\Tests;
 
 use Light\Auth\Contract\CredentialRepository;
 use Light\Auth\Status;
+use Light\Auth\Event\{LoginFailed, LoginLocked, LoginSucceeded};
 use Light\Auth\WebAuthn\{AssertionRequest, Serializer, StoredCredential, WebAuthnService};
 use ParagonIE\ConstantTime\Base64UrlSafe as B64;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -90,6 +91,29 @@ final class WebAuthnTest extends AuthTestCase
         $stored = Serializer::create()->deserialize($this->credentials->stored->record, CredentialRecord::class, 'json');
         self::assertSame(2, $stored->counter);
         self::assertSame(Status::InvalidCredentials, $this->passkeys->complete($request->token, $assertion, 'ip', 'browser')->status);
+    }
+
+    public function testPasskeyEventsIncludeSuccessReplayAndLockout(): void
+    {
+        $dispatcher = new RecordingDispatcher();
+        $service = new WebAuthnService(
+            $this->users, $this->credentials, $this->challenges, $this->limiter,
+            'example.test', ['https://example.test'], dispatcher: $dispatcher,
+        );
+        $request = $service->begin('browser');
+        $assertion = $this->assertion($request);
+        $service->complete($request->token, $assertion, 'ip', 'browser');
+        for ($i = 0; $i < 3; $i++) {
+            $service->complete($request->token, $assertion, 'ip', 'browser');
+        }
+        $locked = $service->complete($request->token, $assertion, 'ip', 'browser');
+        self::assertEquals([
+            new LoginSucceeded('42', 'ip', 'passkey'),
+            new LoginFailed(null, 'ip', 'passkey'),
+            new LoginFailed(null, 'ip', 'passkey'),
+            new LoginFailed(null, 'ip', 'passkey'),
+            new LoginLocked(null, 'ip', 'passkey', $locked->retryAfter),
+        ], $dispatcher->events);
     }
 
     public static function invalidAssertions(): iterable

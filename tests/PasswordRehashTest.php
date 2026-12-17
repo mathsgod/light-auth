@@ -5,6 +5,7 @@ namespace Light\Auth\Tests;
 
 use Light\Auth\{LoginService, PasswordRehasher, Status};
 use Light\Auth\Pdo\{PdoPasswordHashUpdater, PdoUserRepository, UserMapping};
+use Light\Auth\Event\{LoginSucceeded, PasswordRehashed};
 use OTPHP\TOTP;
 use PDO;
 
@@ -49,6 +50,23 @@ final class PasswordRehashTest extends AuthTestCase
         self::assertSame(Status::Authenticated, $this->login->password('alice', 'correct', 'ip', 'b')->status);
         self::assertSame($updated, $this->hash());
         self::assertNull((new PasswordRehasher($this->writer, PASSWORD_BCRYPT, ['cost' => 4]))->prepare('correct', $updated));
+    }
+
+    public function testRehashEventOnlyAfterAnActualUpgrade(): void
+    {
+        $dispatcher = new RecordingDispatcher();
+        $login = new LoginService(
+            $this->users, $this->limiter, $this->challenges, $this->totp, $this->clock,
+            rehash: new PasswordRehasher($this->writer, PASSWORD_BCRYPT, ['cost' => 5]),
+            dispatcher: $dispatcher,
+        );
+        $login->password('alice', 'correct', 'ip', 'browser');
+        $login->password('alice', 'correct', 'ip', 'browser');
+        self::assertEquals([
+            new PasswordRehashed('42', 'ip'),
+            new LoginSucceeded('42', 'ip', 'password'),
+            new LoginSucceeded('42', 'ip', 'password'),
+        ], $dispatcher->events);
     }
 
     public function testRejectedLoginsNeverWrite(): void

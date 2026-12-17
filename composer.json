@@ -5,10 +5,11 @@
     "license": "MIT",
     "require": {
         "php": ">=8.3",
-        "psr/simple-cache": "^3.0",
         "psr/clock": "^1.0",
-        "symfony/lock": "^7.4",
+        "psr/event-dispatcher": "^1.0",
+        "psr/simple-cache": "^3.0",
         "spomky-labs/otphp": "^11.3",
+        "symfony/lock": "^7.4",
         "web-auth/webauthn-lib": "^5.3"
     },
     "require-dev": {

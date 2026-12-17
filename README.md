@@ -118,6 +118,46 @@ Only `Authenticated` contains a user ID. An expired password result is not authe
 
 Attempts are reserved before verification so parallel requests cannot bypass the threshold. In the default username/IP mode, a fully successful login clears that username/IP's attempts. An MFA-pending password attempt remains counted until MFA succeeds. Blocked requests do not append timestamps or extend the rolling lock window.
 
+### Optional PSR-14 authentication events
+
+Supply a `Psr\EventDispatcher\EventDispatcherInterface` to `LoginService` and `WebAuthnService` using the optional final `dispatcher` argument. The application owns the dispatcher and listeners. The package requires only the PSR interface. Omit the dispatcher to disable notifications.
+
+For example, an application using `symfony/event-dispatcher` can register an audit listener like this.
+
+```php
+use Light\Auth\Event\LoginSucceeded;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+
+$dispatcher = new EventDispatcher();
+$dispatcher->addListener(LoginSucceeded::class, static function (LoginSucceeded $event) use ($audit) {
+    $audit->recordLogin($event->userId, $event->ip, $event->method);
+});
+
+$login = new LoginService(
+    $users, $limiter, $challenges, new TotpVerifier($state),
+    dispatcher: $dispatcher,
+);
+```
+
+All events are readonly classes in `Light\Auth\Event`.
+
+| Event | Fields | When |
+| --- | --- | --- |
+| `LoginSucceeded` | userId, ip, method | Authentication completed, including any required second factor |
+| `LoginFailed` | username, ip, method | Invalid credentials |
+| `TotpFailed` | username, ip, method | Invalid second-factor result, including an invalid or expired challenge |
+| `LoginLocked` | username, ip, method, retryAfter | Request rejected by a login limit, with delay in seconds |
+| `PasswordExpired` | userId, ip | Expiry prevents authentication |
+| `SecondFactorRequired` | userId, ip | A TOTP challenge was issued |
+| `PasswordRehashed` | userId, ip | An upgrade was saved, immediately before `LoginSucceeded` |
+| `PasskeyEnrolled` | userId | Application confirms the registration write has committed |
+
+Methods are `password`, `totp` and `passkey`. A TOTP rejection dispatches one `TotpFailed` object extending `LoginFailed`. For dispatchers using exact event names, subscribe to both classes to cover both. The username is normalized, untrusted input and can be null for passkeys or missing challenge data. Protect usernames and IP addresses in logs. Events omit passwords, hashes, codes, tokens, bindings and WebAuthn payloads.
+
+Listeners run synchronously. Exceptions propagate and can interrupt delivery after state has changed. Handle noncritical notification errors inside listeners. Use the returned `LoginResult` to decide whether to start a session.
+
+Registration persistence belongs to the application. After a successful commit, call `$dispatcher->dispatch(new \Light\Auth\Event\PasskeyEnrolled($verified->userId))` once, or pass the dispatcher to the Framework storage example which does this for you. Calling `WebAuthnEnrollment::confirm()` alone does not publish this event.
+
 ### Optional password rehashing
 
 Login leaves password hashes untouched by default. To upgrade hashes, pass a `PasswordRehasher` as the optional last argument to `LoginService`. Use the same PDO connection and `UserMapping` as the user reader.

@@ -1,11 +1,13 @@
 <?php
 declare(strict_types=1);
 namespace Light\Auth\WebAuthn;
-use Light\Auth\{AttemptLimiter, Challenges, LoginResult};
+use Light\Auth\{AttemptLimiter, Challenges, LoginEvents, LoginResult};
+use Psr\EventDispatcher\EventDispatcherInterface;
 use Light\Auth\Contract\{UserRepository, CredentialRepository};
 use Webauthn\{AuthenticatorAssertionResponse, AuthenticatorAssertionResponseValidator, CredentialRecord, PublicKeyCredential, PublicKeyCredentialRequestOptions};
 final class WebAuthnService
 {
+    private LoginEvents $events;
     private AuthenticatorAssertionResponseValidator $validator;
     /** @param list<string> $allowedOrigins */
     public function __construct(
@@ -15,7 +17,9 @@ final class WebAuthnService
         private AttemptLimiter $limiter,
         private string $rpId,
         array $allowedOrigins,
+        ?EventDispatcherInterface $dispatcher = null,
     ) {
+        $this->events = new LoginEvents($dispatcher);
         $factory = RelyingParty::factory($rpId, $allowedOrigins);
         $this->validator = AuthenticatorAssertionResponseValidator::create($factory->requestCeremony());
     }
@@ -32,27 +36,27 @@ final class WebAuthnService
     public function complete(string $token, array $assertion, string $ip, string $binding): LoginResult
     {
         $key = $this->limiter->loginKey('webauthn', $ip);
-        if ($retry = $this->limiter->reserve($key)) return LoginResult::locked($retry);
+        if ($retry = $this->limiter->reserve($key)) return $this->events->locked($retry, $ip, 'passkey');
         $data = $this->challenges->consume($token, 'webauthn', $binding);
-        if (!$data) return LoginResult::invalid();
+        if (!$data) return $this->events->invalid($ip, 'passkey');
         $serializer = Serializer::create();
         // Repository/cache errors deliberately propagate; only invalid protocol input is mapped to failure.
         try {
             $credential = $serializer->deserialize(json_encode($assertion, JSON_THROW_ON_ERROR), PublicKeyCredential::class, 'json');
-        } catch (\Throwable) { return LoginResult::invalid(); }
-        if (!$credential->response instanceof AuthenticatorAssertionResponse) return LoginResult::invalid();
+        } catch (\Throwable) { return $this->events->invalid($ip, 'passkey'); }
+        if (!$credential->response instanceof AuthenticatorAssertionResponse) return $this->events->invalid($ip, 'passkey');
         $stored = $this->credentials->find($credential->rawId);
-        if (!$stored) return LoginResult::invalid();
+        if (!$stored) return $this->events->invalid($ip, 'passkey');
         $user = $this->users->findById($stored->userId);
-        if (!$user || $user->disabled) return LoginResult::invalid();
+        if (!$user || $user->disabled) return $this->events->invalid($ip, 'passkey');
         $record = $serializer->deserialize($stored->record, CredentialRecord::class, 'json');
         $options = $serializer->deserialize($data['options'], PublicKeyCredentialRequestOptions::class, 'json');
-        if (!hash_equals($record->publicKeyCredentialId, $credential->rawId)) return LoginResult::invalid();
+        if (!hash_equals($record->publicKeyCredentialId, $credential->rawId)) return $this->events->invalid($ip, 'passkey');
         try {
             $updated = $this->validator->check($record, $credential->response, $options, $this->rpId, null);
-        } catch (\Throwable) { return LoginResult::invalid(); }
-        if (!$this->credentials->replace($stored, $serializer->serialize($updated, 'json'))) return LoginResult::invalid();
+        } catch (\Throwable) { return $this->events->invalid($ip, 'passkey'); }
+        if (!$this->credentials->replace($stored, $serializer->serialize($updated, 'json'))) return $this->events->invalid($ip, 'passkey');
         $this->limiter->loginSucceeded($key);
-        return LoginResult::authenticated($user->id);
+        return $this->events->authenticated($user->id, $ip, 'passkey');
     }
 }
