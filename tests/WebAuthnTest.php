@@ -24,8 +24,7 @@ final class WebAuthnTest extends AuthTestCase
         $this->addUser(mfa: true);
         $this->key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
         $details = openssl_pkey_get_details($this->key);
-        // COSE EC2 public key: {1: 2, 3: -7, -1: 1, -2: x, -3: y}.
-        $publicKey = "\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" . $details['ec']['x'] . "\x22\x58\x20" . $details['ec']['y'];
+        $publicKey = PasskeyAuthenticator::encodePublicKey($details['ec']['x'], $details['ec']['y']);
         $this->credentialId = random_bytes(32);
         $record = new CredentialRecord($this->credentialId, 'public-key', ['internal'], 'none', EmptyTrustPath::create(), Uuid::v4(), $publicKey, '42', 1);
         $stored = new StoredCredential($this->credentialId, '42', Serializer::create()->serialize($record, 'json'));
@@ -67,6 +66,16 @@ final class WebAuthnTest extends AuthTestCase
                 'userHandle' => $mutation === 'handle' ? B64::encodeUnpadded('other') : B64::encodeUnpadded('42'),
             ],
         ];
+    }
+
+    public function testShortCoordinatesAreLeftPaddedInCosePublicKey(): void
+    {
+        $x = str_repeat("\x12", 31);
+        $y = str_repeat("\x34", 30);
+        self::assertSame(
+            "\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20\0" . $x . "\x22\x58\x20\0\0" . $y,
+            PasskeyAuthenticator::encodePublicKey($x, $y),
+        );
     }
 
     public function testSignedPasskeyAuthenticatesAndUpdatesCounterWithoutPasswordOrTotp(): void

@@ -19,7 +19,14 @@ final class PasskeyAuthenticator
         $this->id = random_bytes(32);
         $this->key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
         $details = openssl_pkey_get_details($this->key);
-        $this->publicKey = "\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" . $details['ec']['x'] . "\x22\x58\x20" . $details['ec']['y'];
+        $this->publicKey = self::encodePublicKey($details['ec']['x'], $details['ec']['y']);
+    }
+
+    public static function encodePublicKey(string $x, string $y): string
+    {
+        // OpenSSL may omit leading zero bytes. COSE P-256 requires two 32-byte coordinates.
+        return "\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" . str_pad($x, 32, "\0", STR_PAD_LEFT)
+            . "\x22\x58\x20" . str_pad($y, 32, "\0", STR_PAD_LEFT);
     }
 
     /** @return array<string, mixed> */

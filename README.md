@@ -26,6 +26,21 @@ php examples/demo.php
 
 `composer.json` pins the dependency resolution platform to PHP 8.3. SQLite repository tests require `pdo_sqlite`; concurrency tests use `pcntl`. Runtime PDO is needed only when using the bundled adapters.
 
+### Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes and pull requests with PHP 8.3, 8.4 and 8.5. Each job validates Composer metadata, installs locked dependencies, checks platform requirements, runs PHPUnit and PHPStan, and audits the lock file. Skipped unit tests fail CI.
+
+Each job also runs `integration/MysqlTest.php` against a fresh MySQL 8.4 service. This separate test creates both schemas and inserts fixtures. To reproduce locally, use a new disposable container for each run.
+
+```bash
+docker run --rm -d --name light-auth-test -p 127.0.0.1:13306:3306 \
+  -e MYSQL_ROOT_PASSWORD=ci-root -e MYSQL_DATABASE=light_auth_ci \
+  -e MYSQL_USER=ci -e MYSQL_PASSWORD=ci mysql:8.4
+# Wait for MySQL to finish initialization before running PHPUnit.
+LIGHT_AUTH_MYSQL_PORT=13306 vendor/bin/phpunit integration/MysqlTest.php
+docker stop light-auth-test
+```
+
 ## Connect an existing database
 
 The default PDO mapping reads the existing Light-style `User` table:
@@ -207,7 +222,23 @@ This is discoverable-credential login: no username-dependent credential list is 
 
 `PdoCredentialRepository` requires an explicit table, user ID column and credential JSON column. It expects a JSON array of raw credential records by default. For Light Framework's `{uuid, name, credential: {...}}` entries, pass `wrapperKey: 'credential'`. Counter updates preserve wrapper metadata and other credentials using optimistic concurrency checks.
 
-The supplied adapter scans existing JSON arrays to locate a credential, matching the current storage shape. For a large user base, supply an indexed `CredentialRepository` using your existing credential storage. It also implements `CredentialInventory::forUser()` for enrollment exclusion lists; assertion-only repositories do not have to implement this additional interface.
+The JSON adapter scans credential arrays. Both PDO adapters implement `CredentialInventory::forUser()` for enrollment exclusion lists.
+
+### Optional indexed passkey storage
+
+Keep using `PdoCredentialRepository` for existing Light Framework JSON storage. To opt into one row per passkey, apply only the additional [MySQL/MariaDB](migrations/credentials-mysql.sql) or [SQLite](migrations/credentials-sqlite.sql) script for your database. Neither script modifies `User`.
+
+```php
+use Light\Auth\Pdo\PdoCredentialTableRepository;
+
+$credentials = new PdoCredentialTableRepository($pdo);
+```
+
+Pass this instance to both `WebAuthnService` and `WebAuthnEnrollment`. After successful confirmation, call `$credentials->insert($record)` with the returned `StoredCredential` inside your application's transaction after locking and rechecking the active user. A duplicate ID raises `PDOException`. Roll back on failure. The application also owns credential cleanup when deleting accounts.
+
+The adapter requires PDO exception mode. Custom schemas can map `table`, `credentialIdColumn`, `userIdColumn` and `credentialColumn`. Keep a unique binary key on the raw credential ID, an index on the owner, and byte-exact storage for serialized JSON so concurrent updates can compare the previous record. SQLite IDs use BLOB binding. The MySQL starter table supports owner IDs up to 255 bytes.
+
+There is no automatic migration or fallback. Before switching an existing app, migrate and verify all credentials and update all readers and writers together. Keep Framework wrapper metadata such as names separately if needed.
 
 ### Register a passkey (creation / attestation)
 
