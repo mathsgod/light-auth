@@ -79,7 +79,7 @@ Usernames use `strtolower(trim($username))` (ASCII case normalization). Adapters
 
 `passwordExpiresAt`, when mapped, must be a nullable Unix timestamp. For Light's calculated `password_dt` + duration policy, map that calculation in a `UserRepository` implementation. See [examples/FrameworkUserRepository.php](examples/FrameworkUserRepository.php). This example depends on Framework; the library does not.
 
-The core repository returns `Light\Auth\User`, not an ORM model. Implement `UserRepository` to use any ORM, SQL driver or external identity store. Provisioning and credential changes stay with the application. Protect stored TOTP secrets using your application's existing encryption and access controls; this prototype's PDO adapter expects the value already usable by the verifier.
+The core repository returns `Light\Auth\User`, not an ORM model. Implement `UserRepository` to use any ORM, SQL driver or external identity store. Provisioning and credential changes stay with the application. The PDO reader accepts an optional [TOTP secret cipher](#optional-totp-secret-encryption).
 
 ## Password login
 
@@ -117,6 +117,27 @@ if ($result->status === Status::Authenticated) {
 Only `Authenticated` contains a user ID. An expired password result is not authentication and cannot be used as authority to reset a password. Disabled users, absent users and incorrect passwords return the same `InvalidCredentials` result. Both existing and nonexistent usernames receive the same limit and `Locked` result with `retryAfter` seconds. A wrong MFA code consumes the pending challenge; start password login again. TOTP accepts the current 30-second step with 6 digits/SHA-1 and prevents its reuse.
 
 Attempts are reserved before verification so parallel requests cannot bypass the threshold. In the default username/IP mode, a fully successful login clears that username/IP's attempts. An MFA-pending password attempt remains counted until MFA succeeds. Blocked requests do not append timestamps or extend the rolling lock window.
+
+### Optional password rehashing
+
+Login leaves password hashes untouched by default. To upgrade hashes, pass a `PasswordRehasher` as the optional last argument to `LoginService`. Use the same PDO connection and `UserMapping` as the user reader.
+
+```php
+use Light\Auth\PasswordRehasher;
+use Light\Auth\Pdo\PdoPasswordHashUpdater;
+
+$writer = new PdoPasswordHashUpdater($pdo); // pass $mapping second for custom columns
+$login = new LoginService(
+    $users, $limiter, $challenges, new TotpVerifier($state),
+    rehash: new PasswordRehasher($writer, PASSWORD_BCRYPT, ['cost' => 12]),
+);
+```
+
+`new PasswordRehasher($writer)` uses `PASSWORD_DEFAULT`. Use `PASSWORD_ARGON2ID` explicitly for Argon2id migration on supported PHP builds. Choose consistent settings across hosts and ensure the password column can hold the resulting hashes. The helper skips lower bcrypt costs, Argon2 to bcrypt conversions and bcrypt inputs over 72 bytes or containing NUL.
+
+For TOTP, the expiring server-side challenge temporarily holds the proposed hash, never the plaintext password. Protect this store like the credential database. Only successful second-factor verification triggers the write. Passkey login does not rehash passwords.
+
+The PDO writer updates only the password column and does not extend password expiry. It bypasses ORM hooks. To preserve application-specific auditing, implement `Light\Auth\Contract\PasswordHashUpdater` and atomically match both user ID and the exact old hash. A failed comparison returns `InvalidCredentials` and requires a fresh login. Database exceptions propagate.
 
 ### Choose the login rate-limit scope
 
@@ -196,6 +217,37 @@ The application must save the secret **only if the account is still active and T
 The confirmed secret stays server-side. Never accept a secret supplied directly by the browser as a confirmed result. Keep pending cache data and provisioning URIs out of logs and third-party QR services. If persistence fails after confirmation, start a new setup; consumed tokens cannot be retried. Rate limit setup/restart endpoints in the application.
 
 Run `php examples/totp-enrollment.php` for a standalone demonstration. QR image rendering is left to the application; the library supplies the standard `otpauth://` URI.
+
+### Optional TOTP secret encryption
+
+By default the reader and storage example use plaintext. To encrypt database values, supply the same `Light\Auth\Contract\SecretCipher` on both paths. The bundled `SodiumSecretCipher` requires ext-sodium. Generate a dedicated key once with `base64_encode(sodium_crypto_secretbox_keygen())` and keep it in the application's secret manager, separate from the database. All application instances need the same key.
+
+```php
+use Light\Auth\SodiumSecretCipher;
+use Light\Auth\Pdo\PdoUserRepository;
+
+$key = base64_decode((string) getenv('TOTP_KEY_BASE64'), true);
+if ($key === false) throw new RuntimeException('Invalid TOTP key encoding.');
+$cipher = new SodiumSecretCipher($key); // requires exactly 32 decoded bytes
+$users = new PdoUserRepository($pdo, cipher: $cipher);
+```
+
+Use this reader for enrollment and login. After confirming enrollment, pass the cipher to `new FrameworkTotpEnrollmentStorage($cipher)` or use a conditional write in your own application.
+
+```php
+if ($confirmed !== null) {
+    $write = $pdo->prepare("UPDATE User SET secret = ? WHERE user_id = ?
+        AND status = 0 AND (secret IS NULL OR secret = '')");
+    $write->execute([$confirmed->secretForStorage($cipher), $confirmed->userId]);
+    if ($write->rowCount() !== 1) throw new RuntimeException('Enrollment was not saved.');
+}
+```
+
+**Existing installations** should check column capacity before enabling encryption. The `sb1:` prefix plus standard Base64 of a 24-byte nonce, 16-byte authenticator and 103-byte secret takes 196 characters. For the older starter MySQL schema, widen the column first using `ALTER TABLE User MODIFY secret VARCHAR(255) NULL`. Adjust for custom schemas and longer secrets. SQLite TEXT needs no change.
+
+Coordinate a maintenance window to encrypt every existing non-empty secret once and switch all readers and writers together. Verify round trips before resuming logins. Keep a protected key backup. To rotate keys, decrypt with the old key and re-encrypt with the new one. The reader treats NULL and empty strings as unenrolled. Plaintext, damaged ciphertext or a wrong key cause an exception in encrypted mode. Do not retry without a cipher.
+
+This protects database values only. The provisioning URI, pending enrollment cache, confirmed object and loaded user contain the original secret. Restrict access and exclude them from logs.
 
 ## WebAuthn / passkeys
 
@@ -300,7 +352,7 @@ The 1.0 candidate includes these application-facing APIs:
 - `LoginService::password()` and `secondFactor()`, with `LoginResult` and `Status`.
 - `Policy`, `RateLimitScope`, and `PasswordPolicy` for configuring login limits and validating new passwords.
 - `TotpEnrollment::begin()` and `confirm()`, `TotpVerifier::verify()`, `WebAuthnEnrollment::begin()` and `confirm()`, and `WebAuthnService::begin()` and `complete()`, with their request and result objects.
-- `UserRepository`, `CredentialRepository`, `CredentialInventory`, and `StateStore` for application adapters. Credential IDs passed through the repository are binary strings. A state store must serialize read/modify/write operations per key and report storage failures.
+- `UserRepository`, `SecretCipher`, `PasswordHashUpdater`, `CredentialRepository`, `CredentialInventory`, and `StateStore` for application adapters. Credential IDs passed through the repository are binary strings. A state store must serialize read/modify/write operations per key and report storage failures.
 - The documented constructors and methods used to wire the services, including `AttemptLimiter`, `Challenges`, `CacheStateStore`, and the PDO repositories and field mapping.
 
 For these APIs, 1.x will preserve existing signatures, named arguments, defaults and result meanings. Cache key formats, internal state payloads and helper methods outside the documented API may change. Finish pending login and enrollment challenges before swapping versions, or start them again after upgrading.

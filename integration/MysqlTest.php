@@ -3,8 +3,10 @@ declare(strict_types=1);
 
 namespace Light\Auth\Tests;
 
-use Light\Auth\Pdo\{PdoCredentialRepository, PdoCredentialTableRepository, PdoUserRepository};
+use Light\Auth\Pdo\{PdoCredentialRepository, PdoCredentialTableRepository, PdoPasswordHashUpdater, PdoUserRepository};
 use Light\Auth\WebAuthn\StoredCredential;
+use Light\Auth\SodiumSecretCipher;
+use OTPHP\TOTP;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -23,6 +25,18 @@ final class MysqlTest extends TestCase
             42, 'alice', '[{"name":"key","credential":{"publicKeyCredentialId":"YWJj","counter":1}}]',
         ]);
         self::assertSame('42', (new PdoUserRepository($pdo))->findByUsername('alice')->id);
+        $pdo->exec("UPDATE User SET password = 'Old' WHERE user_id = 42");
+        $writer = new PdoPasswordHashUpdater($pdo);
+        self::assertFalse($writer->updatePasswordHash('42', 'old', 'other'));
+        self::assertTrue($writer->updatePasswordHash('42', 'Old', 'new'));
+        self::assertFalse($writer->updatePasswordHash('42', 'Old', 'stale'));
+        self::assertSame('new', (new PdoUserRepository($pdo))->findById('42')->passwordHash);
+        $cipher = new SodiumSecretCipher(sodium_crypto_secretbox_keygen());
+        $secret = TOTP::generate()->getSecret();
+        $encrypted = $cipher->encrypt($secret);
+        $pdo->prepare('UPDATE User SET secret = ? WHERE user_id = 42')->execute([$encrypted]);
+        self::assertSame($encrypted, $pdo->query('SELECT secret FROM User')->fetchColumn());
+        self::assertSame($secret, (new PdoUserRepository($pdo, cipher: $cipher))->findById('42')->totpSecret);
         $legacy = new PdoCredentialRepository($pdo, 'User', 'user_id', 'credential', 'credential');
         $original = $legacy->find('abc');
         self::assertNotNull($original);

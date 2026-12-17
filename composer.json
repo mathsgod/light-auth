@@ -17,6 +17,7 @@
         "phpstan/phpstan": "^2.0"
     },
     "suggest": {
+        "ext-sodium": "Required for optional SodiumSecretCipher TOTP encryption",
         "ext-pdo": "Required for the bundled PDO repositories",
         "ext-pdo_sqlite": "Required for the SQLite example and integration tests"
     },

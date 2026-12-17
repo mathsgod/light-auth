@@ -4,12 +4,15 @@ declare(strict_types=1);
 namespace Light\Auth\Example;
 
 use Light\Auth\ConfirmedTotpEnrollment;
+use Light\Auth\Contract\SecretCipher;
 use Light\Db\Database;
 use Light\Framework\Model\User;
 
 /** Application-side example, not part of the library's runtime dependencies. */
 final class FrameworkTotpEnrollmentStorage
 {
+    public function __construct(private ?SecretCipher $cipher = null) {}
+
     public function save(ConfirmedTotpEnrollment $confirmed): bool
     {
         $pdo = Database::getDefault()->connection();
@@ -33,7 +36,7 @@ final class FrameworkTotpEnrollmentStorage
                 $pdo->rollBack();
                 return false;
             }
-            $user->secret = $confirmed->secret;
+            $user->secret = $confirmed->secretForStorage($this->cipher);
             $user->save(); // Preserve the application's model/audit behavior.
             $pdo->commit();
             return true;
